@@ -106,6 +106,14 @@ export interface HudState {
   hpLitter: number
   nearHp: boolean
   landscapeHint: boolean
+  cameraLabel: string
+  hint: string
+  canIntake: boolean
+  canScore: boolean
+  canGrabCan: boolean
+  canLitter: boolean
+  canBurglar: boolean
+  canHp: boolean
 }
 
 export interface InputState {
