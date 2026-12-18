@@ -94,7 +94,6 @@ export default function App() {
     () => window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900,
   )
   const [legendOpen, setLegendOpen] = useState(true)
-  const [showLandHint, setShowLandHint] = useState(true)
 
   useEffect(() => {
     const update = () => setTouch(window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900)
@@ -125,16 +124,6 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setScreen(screen)
   }, [screen])
-
-  useEffect(() => {
-    if (screen !== 'play' || !hud.landscapeHint) {
-      setShowLandHint(true)
-      return
-    }
-    setShowLandHint(true)
-    const id = window.setTimeout(() => setShowLandHint(false), 4200)
-    return () => window.clearTimeout(id)
-  }, [screen, hud.landscapeHint])
 
   const start = (mode: 'match' | 'practice') => {
     setScreen('play')
@@ -179,7 +168,7 @@ export default function App() {
           {hud.message && <div className="toast">{hud.message}</div>}
           {hud.hint && !hud.message && <div className="prompt">{hud.hint}</div>}
           <div className="cam-label">{hud.cameraLabel} cam</div>
-          {hud.landscapeHint && showLandHint && !hud.message && (
+          {hud.landscapeHint && !hud.message && (
             <div className="land-hint">Landscape gives more field view — portrait still plays.</div>
           )}
           {touch && hud.period !== 'results' && <TouchControls engine={engineRef} hud={hud} />}
