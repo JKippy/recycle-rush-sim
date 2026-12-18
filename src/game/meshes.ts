@@ -241,25 +241,58 @@ function omniWheel(radius: number, width: number, color: number, roller: number)
   return g
 }
 
-function numberPlate(team: string, bg: number, fg: number): THREE.Group {
-  const g = new THREE.Group()
-  g.add(box(0.78, 0.36, 0.05, bg, 0, 0, 0))
+function numberTexture(team: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
-  canvas.width = 128
-  canvas.height = 64
+  canvas.width = 512
+  canvas.height = 256
   const ctx = canvas.getContext('2d')
   if (ctx) {
-    ctx.fillStyle = `#${bg.toString(16).padStart(6, '0')}`
-    ctx.fillRect(0, 0, 128, 64)
-    ctx.fillStyle = `#${fg.toString(16).padStart(6, '0')}`
-    ctx.font = 'bold 40px sans-serif'
+    ctx.fillStyle = '#fffdf6'
+    ctx.fillRect(0, 0, 512, 256)
+    ctx.fillStyle = '#0b0d12'
+    ctx.font = '900 176px Arial, Helvetica, sans-serif'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(team, 64, 34)
+    ctx.lineJoin = 'round'
+    ctx.strokeStyle = '#0b0d12'
+    ctx.lineWidth = 10
+    ctx.strokeText(team, 256, 136)
+    ctx.fillText(team, 256, 136)
   }
   const tex = new THREE.CanvasTexture(canvas)
-  const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.32), new THREE.MeshBasicMaterial({ map: tex }))
-  plate.position.z = 0.03
+  tex.needsUpdate = true
+  tex.anisotropy = 8
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.minFilter = THREE.LinearFilter
+  tex.magFilter = THREE.LinearFilter
+  tex.generateMipmaps = false
+  return tex
+}
+
+function numberPlate(team: string): THREE.Group {
+  const g = new THREE.Group()
+  g.add(box(1.36, 0.4, 0.04, 0x111318, 0, 0, 0))
+  const plate = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.28, 0.34),
+    new THREE.MeshBasicMaterial({ map: numberTexture(team), toneMapped: false }),
+  )
+  plate.position.z = 0.028
+  plate.renderOrder = 2
+  g.add(plate)
+  return g
+}
+
+function topNumberPlate(team: string, w: number, d: number): THREE.Group {
+  const g = new THREE.Group()
+  g.add(box(w + 0.08, 0.03, d + 0.08, 0x111318, 0, 0, 0))
+  const plate = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, d),
+    new THREE.MeshBasicMaterial({ map: numberTexture(team), toneMapped: false }),
+  )
+  plate.rotation.x = -Math.PI / 2
+  plate.rotation.z = Math.PI
+  plate.position.y = 0.02
+  plate.renderOrder = 2
   g.add(plate)
   return g
 }
@@ -276,7 +309,7 @@ export interface RobotRig {
   rollers: THREE.Object3D[]
 }
 
-export function buildRobotMesh(profile: RobotProfile): RobotRig {
+export function buildRobotMesh(profile: RobotProfile, opts?: { deckNumber?: boolean }): RobotRig {
   const root = new THREE.Group()
   root.name = `robot-${profile.id}`
   const { chassis, accent, bumper } = profile.colors
@@ -286,14 +319,34 @@ export function buildRobotMesh(profile: RobotProfile): RobotRig {
   const length = profile.id === '148' ? 2.55 : profile.id === '33' ? 2.5 : 2.35
   const width = profile.id === '548' ? 2.45 : profile.id === '33' ? 2.4 : 2.2
   root.add(box(width, 0.42, length, chassis, 0, 0.4, 0))
-  root.add(box(width + 0.18, 0.26, 0.26, bumper, 0, 0.22, length / 2 + 0.08))
-  root.add(box(width + 0.18, 0.26, 0.26, bumper, 0, 0.22, -length / 2 - 0.08))
-  root.add(box(0.26, 0.26, length, bumper, width / 2 + 0.06, 0.22, 0))
-  root.add(box(0.26, 0.26, length, bumper, -width / 2 - 0.06, 0.22, 0))
+  root.add(box(width + 0.18, 0.4, 0.26, bumper, 0, 0.24, length / 2 + 0.08))
+  root.add(box(width + 0.18, 0.4, 0.26, bumper, 0, 0.24, -length / 2 - 0.08))
+  root.add(box(0.26, 0.4, length, bumper, width / 2 + 0.06, 0.24, 0))
+  root.add(box(0.26, 0.4, length, bumper, -width / 2 - 0.06, 0.24, 0))
 
-  const plate = numberPlate(profile.team, accent, profile.colors.chassis < 0x888888 ? 0xf4f6fb : 0x111318)
-  plate.position.set(0, 0.52, length / 2 + 0.22)
-  root.add(plate)
+  const frontPlate = numberPlate(profile.team)
+  frontPlate.position.set(0, 0.26, length / 2 + 0.24)
+  root.add(frontPlate)
+  const rearPlate = numberPlate(profile.team)
+  rearPlate.position.set(0, 0.26, -length / 2 - 0.24)
+  rearPlate.rotation.y = Math.PI
+  root.add(rearPlate)
+  const leftPlate = numberPlate(profile.team)
+  leftPlate.position.set(-width / 2 - 0.22, 0.26, 0)
+  leftPlate.rotation.y = -Math.PI / 2
+  leftPlate.scale.set(1.05, 1, 1)
+  root.add(leftPlate)
+  const rightPlate = numberPlate(profile.team)
+  rightPlate.position.set(width / 2 + 0.22, 0.26, 0)
+  rightPlate.rotation.y = Math.PI / 2
+  rightPlate.scale.set(1.05, 1, 1)
+  root.add(rightPlate)
+
+  if (opts?.deckNumber !== false) {
+    const deckPlate = topNumberPlate(profile.team, Math.min(1.95, width * 0.82), 0.78)
+    deckPlate.position.set(0, 0.63, length * 0.12)
+    root.add(deckPlate)
+  }
 
   const wheelColor = profile.drive === 'mecanum' ? 0x2c3138 : 0x1c2026
   const rollerColor = profile.id === '33' ? 0xf0c419 : profile.id === '1711' ? 0xd0d4dc : 0x8b919c
@@ -346,9 +399,9 @@ export function buildRobotMesh(profile: RobotProfile): RobotRig {
 
   const intake = new THREE.Group()
   intake.name = 'intake'
-  const roller = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, profile.id === '33' ? 1.7 : 1.35, 10), lambert(0x22262c))
+  const roller = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, profile.id === '33' ? 1.7 : 1.35, 10), lambert(0x22262c))
   roller.rotation.z = Math.PI / 2
-  roller.position.set(0, 0.28, length / 2 + 0.28)
+  roller.position.set(0, 0.16, length / 2 + 0.46)
   roller.name = 'intake-roller'
   intake.add(roller)
   rollers.push(roller)

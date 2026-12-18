@@ -186,7 +186,7 @@ export class RecycleEngine {
     this.period = 'practice'
     this.paused = false
     this.resetWorld()
-    this.flash('Free practice — R resets')
+    this.flash('Free practice')
     this.emitHud()
   }
 

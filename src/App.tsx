@@ -94,6 +94,7 @@ export default function App() {
     () => window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900,
   )
   const [legendOpen, setLegendOpen] = useState(true)
+  const [showLandHint, setShowLandHint] = useState(true)
 
   useEffect(() => {
     const update = () => setTouch(window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900)
@@ -124,6 +125,16 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setScreen(screen)
   }, [screen])
+
+  useEffect(() => {
+    if (screen !== 'play' || !hud.landscapeHint) {
+      setShowLandHint(true)
+      return
+    }
+    setShowLandHint(true)
+    const id = window.setTimeout(() => setShowLandHint(false), 4200)
+    return () => window.clearTimeout(id)
+  }, [screen, hud.landscapeHint])
 
   const start = (mode: 'match' | 'practice') => {
     setScreen('play')
@@ -158,12 +169,19 @@ export default function App() {
       )}
       {screen === 'play' && (
         <>
-          <Hud hud={hud} onMenu={() => setMenuOpen(true)} />
+          <Hud
+            hud={hud}
+            onMenu={() => setMenuOpen(true)}
+            showReset={touch && hud.mode === 'practice'}
+            onReset={() => engineRef.current?.startPractice()}
+          />
           {hud.period === 'countdown' && <div className="countdown">{hud.countdown || 'GO'}</div>}
           {hud.message && <div className="toast">{hud.message}</div>}
           {hud.hint && !hud.message && <div className="prompt">{hud.hint}</div>}
           <div className="cam-label">{hud.cameraLabel} cam</div>
-          {hud.landscapeHint && <div className="land-hint">Landscape gives more field view — portrait still plays.</div>}
+          {hud.landscapeHint && showLandHint && !hud.message && (
+            <div className="land-hint">Landscape gives more field view — portrait still plays.</div>
+          )}
           {touch && hud.period !== 'results' && <TouchControls engine={engineRef} hud={hud} />}
           {!touch && (
             <div className={`legend ${legendOpen ? '' : 'collapsed'}`}>
@@ -258,23 +276,25 @@ function RobotPicker({
       </div>
       <div className="robot-detail">
         <Preview robotId={robotId} />
-        <h3>
-          {selected.team} {selected.name}
-        </h3>
-        <p>{selected.bio}</p>
-        <p className="special">{selected.specialLabel}</p>
-        <Stat label="Speed" value={selected.stats.speed} />
-        <Stat label="Agility" value={selected.stats.agility} />
-        <Stat label="Lift" value={selected.stats.lift} />
-        <Stat label="Stack" value={selected.stats.stack} />
-        <Stat label="Special" value={selected.stats.special} />
-        <div className="title-actions">
-          <button className="primary" onClick={onMatch}>
-            Full match
-          </button>
-          <button className="secondary" onClick={onPractice}>
-            Free practice
-          </button>
+        <div className="robot-detail-copy">
+          <h3>
+            {selected.team} {selected.name}
+          </h3>
+          <p className="bio">{selected.bio}</p>
+          <p className="special">{selected.specialLabel}</p>
+          <Stat label="Speed" value={selected.stats.speed} />
+          <Stat label="Agility" value={selected.stats.agility} />
+          <Stat label="Lift" value={selected.stats.lift} />
+          <Stat label="Stack" value={selected.stats.stack} />
+          <Stat label="Special" value={selected.stats.special} />
+          <div className="title-actions">
+            <button className="primary" onClick={onMatch}>
+              Full match
+            </button>
+            <button className="secondary" onClick={onPractice}>
+              Free practice
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -303,7 +323,17 @@ function Stat({ label, value }: { label: string; value: number }) {
   )
 }
 
-function Hud({ hud, onMenu }: { hud: HudState; onMenu: () => void }) {
+function Hud({
+  hud,
+  onMenu,
+  onReset,
+  showReset,
+}: {
+  hud: HudState
+  onMenu: () => void
+  onReset: () => void
+  showReset: boolean
+}) {
   return (
     <div className="hud">
       <div className="scorebar">
@@ -326,9 +356,16 @@ function Hud({ hud, onMenu }: { hud: HudState; onMenu: () => void }) {
         {hud.heldLitter ? ' · Litter' : ''}
         {hud.coop !== 'none' ? ` · Coop ${hud.coop}` : ''}
       </div>
-      <button className="pause-btn" onClick={onMenu}>
-        Menu
-      </button>
+      <div className="hud-actions">
+        {showReset && (
+          <button className="reset-btn" onClick={onReset}>
+            Reset
+          </button>
+        )}
+        <button className="pause-btn" onClick={onMenu}>
+          Menu
+        </button>
+      </div>
     </div>
   )
 }
