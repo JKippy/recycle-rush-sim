@@ -29,6 +29,14 @@ const emptyHud = (): HudState => ({
   hpLitter: 10,
   nearHp: false,
   landscapeHint: false,
+  cameraLabel: 'Overhead',
+  hint: '',
+  canIntake: false,
+  canScore: false,
+  canGrabCan: false,
+  canLitter: false,
+  canBurglar: false,
+  canHp: false,
 })
 
 function blankScore(): ScoreBreakdown {
@@ -85,6 +93,7 @@ export default function App() {
   const [touch, setTouch] = useState(
     () => window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900,
   )
+  const [legendOpen, setLegendOpen] = useState(true)
 
   useEffect(() => {
     const update = () => setTouch(window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900)
@@ -95,7 +104,12 @@ export default function App() {
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-    const engine = new RecycleEngine(canvas, { onHud: setHud })
+    const engine = new RecycleEngine(canvas, {
+      onHud: (next) => {
+        setHud(next)
+        setScreen(next.screen)
+      },
+    })
     engineRef.current = engine
     return () => {
       engine.dispose()
@@ -147,9 +161,20 @@ export default function App() {
           <Hud hud={hud} onMenu={() => setMenuOpen(true)} />
           {hud.period === 'countdown' && <div className="countdown">{hud.countdown || 'GO'}</div>}
           {hud.message && <div className="toast">{hud.message}</div>}
+          {hud.hint && !hud.message && <div className="prompt">{hud.hint}</div>}
+          <div className="cam-label">{hud.cameraLabel} cam</div>
           {hud.landscapeHint && <div className="land-hint">Landscape gives more field view — portrait still plays.</div>}
-          {touch && hud.period !== 'results' && <TouchControls engine={engineRef} />}
-          {!touch && <div className="legend">WASD drive · Q/E turn · Space intake · F stack · C can · L litter · B burglar · H HP · V cam · R reset</div>}
+          {touch && hud.period !== 'results' && <TouchControls engine={engineRef} hud={hud} />}
+          {!touch && (
+            <div className={`legend ${legendOpen ? '' : 'collapsed'}`}>
+              <button className="legend-toggle" onClick={() => setLegendOpen((v) => !v)}>
+                {legendOpen ? 'Hide controls' : 'Controls'}
+              </button>
+              {legendOpen && (
+                <span>WASD drive · Q/E turn · Space intake · F score/drop · C can · L litter · B burglar · H HP · V cam · R reset</span>
+              )}
+            </div>
+          )}
           {(menuOpen || hud.paused) && hud.period !== 'results' && (
             <PauseMenu
               robotId={robotId}
@@ -297,8 +322,8 @@ function Hud({ hud, onMenu }: { hud: HudState; onMenu: () => void }) {
       </div>
       <div className="stack-chip">
         Stack {hud.stackHeight}/{hud.maxStack}
-        {hud.heldCan ? ' + can' : ''}
-        {hud.heldLitter ? ' + litter' : ''}
+        {hud.heldCan ? ' · Can' : ''}
+        {hud.heldLitter ? ' · Litter' : ''}
         {hud.coop !== 'none' ? ` · Coop ${hud.coop}` : ''}
       </div>
       <button className="pause-btn" onClick={onMenu}>
@@ -428,7 +453,7 @@ function Results({
   )
 }
 
-function TouchControls({ engine }: { engine: MutableRefObject<RecycleEngine | null> }) {
+function TouchControls({ engine, hud }: { engine: MutableRefObject<RecycleEngine | null>; hud: HudState }) {
   const set = (partial: Partial<InputState>) => engine.current?.setTouch(partial)
   return (
     <div className="touch">
@@ -442,23 +467,39 @@ function TouchControls({ engine }: { engine: MutableRefObject<RecycleEngine | nu
         onChange={(x) => set({ turn: x })}
         onEnd={() => set({ turn: 0 })}
       />
+      <button className="cam-btn" onPointerDown={(e) => { e.preventDefault(); set({ camera: true }) }} onPointerUp={() => set({ camera: false })}>
+        Cam
+      </button>
       <div className="actions">
-        <HoldButton label="Intake" onHold={(v) => set({ intake: v })} />
-        <HoldButton label="Stack" onHold={(v) => set({ stack: v })} />
-        <HoldButton label="Can" onHold={(v) => set({ can: v })} />
-        <HoldButton label="Litter" onHold={(v) => set({ litter: v })} />
-        <HoldButton label="Burglar" onHold={(v) => set({ burglar: v })} />
-        <HoldButton label="HP" onHold={(v) => set({ hp: v })} />
-        <HoldButton label="Cam" onHold={(v) => set({ camera: v })} />
+        <HoldButton icon="▣" label={hud.canIntake ? 'Grab Tote' : 'Intake'} ready={hud.canIntake} dim={!hud.canIntake && hud.heldTotes >= hud.maxStack} primary onHold={(v) => set({ intake: v })} />
+        <HoldButton icon="▼" label={hud.heldTotes || hud.heldCan ? (hud.canScore && hud.hint === 'Score stack' ? 'Score Stack' : 'Drop') : 'Pick Stack'} ready={hud.canScore || hud.hint === 'Drop / stack'} primary onHold={(v) => set({ stack: v })} />
+        <HoldButton icon="◉" label={hud.canGrabCan ? 'Cap Can' : 'Can'} ready={hud.canGrabCan} dim={!hud.canGrabCan && !hud.heldCan} onHold={(v) => set({ can: v })} />
+        <HoldButton icon="━" label="Litter" ready={hud.canLitter} dim={!hud.canLitter} onHold={(v) => set({ litter: v })} />
+        <HoldButton icon="⤴" label={hud.canBurglar ? 'Pull Step Can' : 'Burglar'} ready={hud.canBurglar} dim={!hud.canBurglar} onHold={(v) => set({ burglar: v })} />
+        <HoldButton icon="⇩" label="HP Feed" ready={hud.canHp} dim={!hud.canHp} onHold={(v) => set({ hp: v })} />
       </div>
     </div>
   )
 }
 
-function HoldButton({ label, onHold }: { label: string; onHold: (v: boolean) => void }) {
+function HoldButton({
+  icon,
+  label,
+  onHold,
+  ready,
+  dim,
+  primary,
+}: {
+  icon: string
+  label: string
+  onHold: (v: boolean) => void
+  ready?: boolean
+  dim?: boolean
+  primary?: boolean
+}) {
   return (
     <button
-      className="action"
+      className={`action ${primary ? 'primary-action' : ''} ${ready ? 'ready' : ''} ${dim ? 'dim' : ''}`}
       onPointerDown={(e) => {
         e.preventDefault()
         onHold(true)
@@ -467,7 +508,8 @@ function HoldButton({ label, onHold }: { label: string; onHold: (v: boolean) => 
       onPointerCancel={() => onHold(false)}
       onPointerLeave={() => onHold(false)}
     >
-      {label}
+      <b>{icon}</b>
+      <span>{label}</span>
     </button>
   )
 }

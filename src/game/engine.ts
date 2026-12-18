@@ -2,19 +2,19 @@ import * as THREE from 'three'
 import {
   AUTO_SECONDS,
   CAN_H,
-  CAN_R,
   HALF_L,
-  HALF_W,
   LITTER_D,
   PLATFORM_H,
-  STEP_HALF,
   STEP_H,
+  STEP_HALF,
   TELEOP_SECONDS,
   TOTE_H,
+  hpChutePose,
   inRect,
   platformLayout,
 } from './constants'
 import { buildField, buildPieceMesh, buildRobotMesh, syncPieceMesh, type RobotRig } from './meshes'
+import { PhysicsSim } from './physics'
 import { ROBOT_BY_ID, ROBOTS } from './robots'
 import { evaluateCoop, scoreAlliance } from './scoring'
 import type {
@@ -64,6 +64,7 @@ export class RecycleEngine {
   private raf = 0
   private disposed = false
   private callbacks: EngineCallbacks
+  private physics = new PhysicsSim()
 
   private pieces: Piece[] = []
   private pieceMeshes = new Map<string, THREE.Group>()
@@ -98,8 +99,11 @@ export class RecycleEngine {
   private touch = emptyInput()
   private prev = emptyInput()
   private injected = emptyInput()
+  private injectedDrive = false
   private hudAcc = 0
   private errors: string[] = []
+  private camForward = new THREE.Vector3(0, 0, 1)
+  private camRight = new THREE.Vector3(1, 0, 0)
 
   constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks) {
     this.canvas = canvas
@@ -113,7 +117,7 @@ export class RecycleEngine {
     this.scene = new THREE.Scene()
     this.scene.fog = new THREE.Fog(0x0b0d12, 70, 120)
     this.camera = new THREE.PerspectiveCamera(52, 1, 0.1, 160)
-    this.camera.position.set(16, 26, -34)
+    this.camera.position.set(18, 28, -36)
 
     const hemi = new THREE.HemisphereLight(0xf2f6ff, 0x5a4034, 1.35)
     this.scene.add(hemi)
@@ -203,6 +207,7 @@ export class RecycleEngine {
 
   resetWorld(): void {
     this.clearPieces()
+    this.physics = new PhysicsSim()
     this.pieces = createMatchPieces()
     for (const piece of this.pieces) {
       const mesh = buildPieceMesh(piece)
@@ -216,15 +221,18 @@ export class RecycleEngine {
     this.hpTotes = 30
     this.hpLitter = 10
     this.robot = { x: 0, z: -25.1, yaw: 0, vx: 0, vz: 0, y: 0 }
+    this.physics.resetRobot(0, -25.1, 0)
     this.elevator = 0.4
     this.blueHelperT = 0
     this.rebuildRobot()
+    this.physics.syncPieces(this.pieces)
     this.syncMeshes()
   }
 
   getHud(): HudState {
     const red = this.currentScore('red')
     const blue = this.currentScore('blue')
+    const hints = this.actionHints()
     return {
       screen: this.screen,
       period: this.period,
@@ -252,6 +260,14 @@ export class RecycleEngine {
       hpLitter: this.hpLitter,
       nearHp: this.nearHp(),
       landscapeHint: window.innerHeight > window.innerWidth && window.innerWidth < 900,
+      cameraLabel: this.cameraMode === 'overhead' ? 'Overhead' : this.cameraMode === 'chase' ? 'Chase' : 'Station',
+      hint: hints.hint,
+      canIntake: hints.canIntake,
+      canScore: hints.canScore,
+      canGrabCan: hints.canGrabCan,
+      canLitter: hints.canLitter,
+      canBurglar: hints.canBurglar,
+      canHp: hints.canHp,
     }
   }
 
@@ -306,6 +322,7 @@ export class RecycleEngine {
     this.raf = requestAnimationFrame(this.loop)
     const raw = Math.min(0.1, this.clock.getDelta())
     try {
+      this.updateCamera(raw)
       if (this.screen === 'play' && !this.paused) {
         let remaining = raw
         while (remaining > 0) {
@@ -314,7 +331,6 @@ export class RecycleEngine {
           remaining -= step
         }
       }
-      this.updateCamera(raw)
       this.renderer.render(this.scene, this.camera)
     } catch (err) {
       this.errors.push(err instanceof Error ? err.message : String(err))
@@ -341,6 +357,8 @@ export class RecycleEngine {
     const input = this.readInput()
     this.handleEdges(input)
     this.driveRobot(input, dt)
+    this.physics.step(dt)
+    this.pullPhysics()
     this.animateRobot(input, dt)
     this.updateRobin(dt)
     this.updateBlueHelper(dt)
@@ -348,7 +366,15 @@ export class RecycleEngine {
     this.syncHeld()
     this.syncMeshes()
     this.prev = input
+    const heldDrive = this.injectedDrive
+    const driveX = this.injected.driveX
+    const driveZ = this.injected.driveZ
+    const turn = this.injected.turn
     this.injected = emptyInput()
+    this.injectedDrive = heldDrive
+    this.injected.driveX = driveX
+    this.injected.driveZ = driveZ
+    this.injected.turn = turn
   }
 
   private advanceMatch(dt: number): void {
@@ -364,14 +390,7 @@ export class RecycleEngine {
     } else if (this.period === 'auto') {
       this.timeLeft -= dt
       if (this.timeLeft <= 0) {
-        this.autoScore = scoreAlliance(
-          'red',
-          this.pieces,
-          { x: this.robot.x, z: this.robot.z, radius: ROBOT_R },
-          'auto',
-          'none',
-          null,
-        )
+        this.autoScore = scoreAlliance('red', this.pieces, { x: this.robot.x, z: this.robot.z, radius: ROBOT_R }, 'auto', 'none', null)
         this.period = 'transition'
         this.timeLeft = 1.2
         this.flash(`Auto ${this.autoScore.autoTotal}`)
@@ -454,9 +473,11 @@ export class RecycleEngine {
     if (this.injected.camera) input.camera = true
     if (this.injected.reset) input.reset = true
     if (this.injected.pause) input.pause = true
-    if (this.injected.driveX) input.driveX = this.injected.driveX
-    if (this.injected.driveZ) input.driveZ = this.injected.driveZ
-    if (this.injected.turn) input.turn = this.injected.turn
+    if (this.injectedDrive) {
+      input.driveX = this.injected.driveX
+      input.driveZ = this.injected.driveZ
+      input.turn = this.injected.turn
+    }
 
     input.driveX = THREE.MathUtils.clamp(input.driveX, -1, 1)
     input.driveZ = THREE.MathUtils.clamp(input.driveZ, -1, 1)
@@ -495,49 +516,64 @@ export class RecycleEngine {
     }
   }
 
+  private cameraBasis(): void {
+    const forward = new THREE.Vector3()
+    this.camera.getWorldDirection(forward)
+    forward.y = 0
+    if (forward.lengthSq() < 1e-6) forward.set(0, 0, 1)
+    forward.normalize()
+    const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize()
+    this.camForward.copy(forward)
+    this.camRight.copy(right)
+  }
+
   private driveRobot(input: InputState, dt: number): void {
     const p = ROBOT_BY_ID[this.robotId]
     const loaded = this.held.length
     const speed = p.maxSpeed * (loaded >= 5 ? 0.86 : 1) * (p.id === '33' && loaded >= 5 ? 0.92 : 1)
-    const cy = Math.cos(this.robot.yaw)
-    const sy = Math.sin(this.robot.yaw)
-    const wishX = (input.driveZ * sy + input.driveX * cy * p.strafeScale) * speed
-    const wishZ = (input.driveZ * cy - input.driveX * sy * p.strafeScale) * speed
-    this.robot.vx += (wishX - this.robot.vx) * Math.min(1, p.accel * dt)
-    this.robot.vz += (wishZ - this.robot.vz) * Math.min(1, p.accel * dt)
-    this.robot.yaw += input.turn * p.turnSpeed * dt * (loaded >= 5 ? 0.9 : 1)
-    this.robot.x += this.robot.vx * dt
-    this.robot.z += this.robot.vz * dt
-
-    this.robot.x = THREE.MathUtils.clamp(this.robot.x, -HALF_W + ROBOT_R, HALF_W - ROBOT_R)
-    this.robot.z = THREE.MathUtils.clamp(this.robot.z, -HALF_L + ROBOT_R, -STEP_HALF - ROBOT_R * 0.35)
-    this.robot.y = surfaceY(this.robot.x, this.robot.z, 'red')
-
-    this.pushPieces()
+    this.cameraBasis()
+    const strafe = p.strafeScale
+    const wishX = (this.camForward.x * input.driveZ + this.camRight.x * input.driveX * strafe) * speed
+    const wishZ = (this.camForward.z * input.driveZ + this.camRight.z * input.driveX * strafe) * speed
+    const grip = p.drive === 'tank' ? 0.92 : p.drive === 'westcoast' ? 0.8 : p.drive === 'omni' ? 0.7 : 0.62
+    const turnSign = this.cameraMode === 'chase' ? 1 : 1
+    this.physics.driveRobot(wishX, wishZ, input.turn * turnSign, dt, Math.max(8, p.accel * 0.45), grip, p.turnSpeed)
+    const pose = this.physics.robotPose()
+    this.robot.x = pose.x
+    this.robot.z = pose.z
+    this.robot.y = pose.y
+    this.robot.yaw = pose.yaw
+    this.robot.vx = pose.vx
+    this.robot.vz = pose.vz
   }
 
-  private pushPieces(): void {
+  private pullPhysics(): void {
+    this.physics.syncPieces(this.pieces)
+    this.physics.pullPieces(this.pieces)
+    this.refreshSupports()
+  }
+
+  private refreshSupports(): void {
     for (const piece of this.pieces) {
-      if (piece.held || piece.supportId || piece.onPlatform) continue
-      if (this.pieces.some((other) => other.supportId === piece.id)) continue
-      const dx = piece.x - this.robot.x
-      const dz = piece.z - this.robot.z
-      const dist = Math.hypot(dx, dz)
-      const min = ROBOT_R + (piece.kind === 'can' ? CAN_R : piece.kind === 'litter' ? 0.4 : 0.85)
-      if (dist < min && dist > 0.001) {
-        const push = (min - dist) * 0.85
-        piece.x += (dx / dist) * push
-        piece.z += (dz / dist) * push
-        piece.x = THREE.MathUtils.clamp(piece.x, -HALF_W + 0.6, HALF_W - 0.6)
-        if (piece.kind !== 'litter') {
-          piece.z = THREE.MathUtils.clamp(piece.z, -HALF_L + 0.6, STEP_HALF + 0.4)
-        } else {
-          piece.z = THREE.MathUtils.clamp(piece.z, -HALF_L + 0.4, HALF_L - 0.4)
+      if (piece.held) continue
+      piece.supportId = null
+    }
+    const free = this.pieces.filter((p) => !p.held && p.kind !== 'litter')
+    for (const piece of free) {
+      let best: Piece | null = null
+      let bestY = -1
+      for (const other of free) {
+        if (other.id === piece.id) continue
+        if (other.y >= piece.y - 0.05) continue
+        const top = other.y + (other.kind === 'can' ? CAN_H : TOTE_H)
+        if (Math.abs(piece.y - top) > 0.28) continue
+        if (Math.hypot(piece.x - other.x, piece.z - other.z) > 0.7) continue
+        if (other.y > bestY) {
+          best = other
+          bestY = other.y
         }
-        piece.y = surfaceY(piece.x, piece.z, piece.z >= 0 ? 'blue' : 'red')
-        piece.onStep = Math.abs(piece.z) <= STEP_HALF + 0.15
-        piece.onPlatform = piece.y >= PLATFORM_H - 0.01
       }
+      if (best) piece.supportId = best.id
     }
   }
 
@@ -563,6 +599,7 @@ export class RecycleEngine {
     this.detach(target)
     target.held = true
     this.held.push(target.id)
+    this.physics.setHeld(target, true)
     this.elevator = 0.5 + this.held.length * 0.15
     this.intakeAnim = 1
     this.flash(`Intake ${toteCount + 1}/${profile.maxTotes}`)
@@ -575,8 +612,7 @@ export class RecycleEngine {
       this.flash('Already holding a container')
       return
     }
-    const range = profile.canRange
-    const target = this.nearestFree(['can'], range)
+    const target = this.nearestFree(['can'], profile.canRange)
     if (!target) {
       this.flash('No container in range')
       return
@@ -584,6 +620,7 @@ export class RecycleEngine {
     this.detach(target)
     target.held = true
     this.held.push(target.id)
+    this.physics.setHeld(target, true)
     this.canArmAnim = 1
     this.flash(this.held.length > 1 ? 'Container capped' : 'Container grabbed')
   }
@@ -592,8 +629,6 @@ export class RecycleEngine {
     const holdingLitter = this.held.find((id) => this.piece(id)?.kind === 'litter')
     const canId = this.held.find((id) => this.piece(id)?.kind === 'can')
     if (holdingLitter && canId) {
-      const litter = this.piece(holdingLitter)!
-      litter.held = true
       this.flash('Litter in container')
       return
     }
@@ -607,12 +642,13 @@ export class RecycleEngine {
         litter.y = LITTER_D / 2
         this.flash('Litter tossed to opponent side')
       } else {
-        litter.x = this.robot.x + Math.sin(this.robot.yaw) * 1.6
-        litter.z = this.robot.z + Math.cos(this.robot.yaw) * 1.6
+        litter.x = this.robot.x + this.camForward.x * 1.6
+        litter.z = this.robot.z + this.camForward.z * 1.6
         litter.y = surfaceY(litter.x, litter.z, 'red') + LITTER_D / 2
         this.flash('Litter dropped')
       }
       litter.onStep = false
+      this.physics.placePiece(litter, this.camForward.x * 2, 1.2, this.camForward.z * 2)
       return
     }
     const target = this.nearestFree(['litter'], 2.4)
@@ -622,6 +658,7 @@ export class RecycleEngine {
     }
     target.held = true
     this.held.push(target.id)
+    this.physics.setHeld(target, true)
     this.flash('Litter grabbed')
   }
 
@@ -636,9 +673,9 @@ export class RecycleEngine {
       return
     }
     const onPad = this.platformUnderRobot()
-    const yaw = onPad ? 0 : this.robot.yaw
-    const fx = onPad ? (this.robot.x < 0 ? -1 : 1) * 4.65 : this.robot.x + Math.sin(this.robot.yaw) * 1.8
-    const fz = onPad ? THREE.MathUtils.clamp(this.robot.z, onPad.minZ + 1.2, onPad.maxZ - 1.2) : this.robot.z + Math.cos(this.robot.yaw) * 1.8
+    const yaw = onPad ? Math.PI / 2 : this.robot.yaw
+    const fx = onPad ? (onPad.minX + onPad.maxX) / 2 : this.robot.x + Math.sin(this.robot.yaw) * 1.8
+    const fz = onPad ? (onPad.minZ + onPad.maxZ) / 2 : this.robot.z + Math.cos(this.robot.yaw) * 1.8
     const baseY = onPad ? PLATFORM_H : surfaceY(fx, fz, 'red')
     let y = baseY
     let support: string | null = null
@@ -653,6 +690,7 @@ export class RecycleEngine {
       piece.supportId = support
       piece.onPlatform = Boolean(onPad)
       piece.onStep = Math.abs(fz) <= STEP_HALF + 0.1
+      this.physics.placePiece(piece)
       y += piece.kind === 'can' ? CAN_H : piece.kind === 'litter' ? LITTER_D : TOTE_H
       support = piece.id
     }
@@ -660,13 +698,13 @@ export class RecycleEngine {
     this.held = []
     this.elevator = 0.4
     if (onPad) {
-      this.robot.x += this.robot.x < 0 ? 1.8 : -1.8
-      this.robot.z = THREE.MathUtils.clamp(this.robot.z, onPad.minZ + 1.4, onPad.maxZ - 1.4)
+      const back = this.robot.z < (onPad.minZ + onPad.maxZ) / 2 ? -1.6 : 1.6
+      this.physics.teleportRobot(this.robot.x, THREE.MathUtils.clamp(this.robot.z + back, onPad.minZ - 1.8, onPad.maxZ + 1.8), this.robot.yaw)
     } else {
-      this.robot.x -= Math.sin(this.robot.yaw) * 1.6
-      this.robot.z -= Math.cos(this.robot.yaw) * 1.6
+      this.physics.teleportRobot(this.robot.x - Math.sin(this.robot.yaw) * 1.6, this.robot.z - Math.cos(this.robot.yaw) * 1.6, this.robot.yaw)
     }
-    this.robot.y = surfaceY(this.robot.x, this.robot.z, 'red')
+    const pose = this.physics.robotPose()
+    this.robot = { ...this.robot, ...pose }
     this.flash(onPad ? `Scored stack (${count})` : 'Stack placed')
     if (ROBOT_BY_ID[this.robotId].robin) this.robinTimer = 0.2
   }
@@ -689,6 +727,7 @@ export class RecycleEngine {
     this.held = column.map((p) => {
       p.held = true
       p.supportId = null
+      this.physics.setHeld(p, true)
       return p.id
     })
     this.flash('Stack picked up')
@@ -712,9 +751,10 @@ export class RecycleEngine {
       return
     }
     target.z = -STEP_HALF - 1.3
-    target.x = THREE.MathUtils.clamp(target.x * 0.3 + this.robot.x * 0.7, -HALF_W + 1, HALF_W - 1)
+    target.x = THREE.MathUtils.clamp(target.x * 0.3 + this.robot.x * 0.7, -13.2, 13.2)
     target.y = 0
     target.onStep = false
+    this.physics.placePiece(target, 0, 0.4, -1.4)
     this.burglarAnim = 1
     this.flash(profile.id === '548' ? 'Burglar 180 ms' : 'Step can pulled in')
   }
@@ -729,13 +769,14 @@ export class RecycleEngine {
       return
     }
     const side = this.robot.x >= 0 ? 1 : -1
+    const pose = hpChutePose('red', side)
     const piece: Piece = {
       id: `hp-${Date.now()}-${this.hpTotes}`,
       kind: 'gray',
-      x: side * 9.2,
-      y: 0,
-      z: -HALF_L + 2.3,
-      yaw: 0,
+      x: pose.x + pose.slideX * 1.1,
+      y: 0.15,
+      z: pose.z + pose.slideZ * 1.1,
+      yaw: pose.yaw,
       held: false,
       supportId: null,
       onPlatform: false,
@@ -746,11 +787,16 @@ export class RecycleEngine {
     const mesh = buildPieceMesh(piece)
     this.scene.add(mesh)
     this.pieceMeshes.set(piece.id, mesh)
+    this.physics.placePiece(piece, pose.slideX * 4.2, 0.6, pose.slideZ * 4.2)
     this.flash('HP tote fed')
   }
 
   private nearHp(): boolean {
-    return this.robot.z < -HALF_L + 5.2 && Math.abs(this.robot.x) > 6.5
+    for (const side of [-1, 1] as const) {
+      const pose = hpChutePose('red', side)
+      if (Math.hypot(this.robot.x - pose.x, this.robot.z - pose.z) < 5.4) return true
+    }
+    return false
   }
 
   private updateRobin(dt: number): void {
@@ -764,11 +810,13 @@ export class RecycleEngine {
         this.robinStack = take.map((p) => p.id)
         let y = 0
         let support: string | null = null
+        const pose = hpChutePose('red', 1)
         for (const p of take) {
-          p.x = 9.2
-          p.z = -HALF_L + 2.6
+          p.x = pose.x + pose.slideX * 1.6
+          p.z = pose.z + pose.slideZ * 1.6
           p.y = y
           p.supportId = support
+          this.physics.placePiece(p)
           y += TOTE_H
           support = p.id
         }
@@ -789,6 +837,7 @@ export class RecycleEngine {
     target.y = STEP_H
     target.onStep = true
     target.supportId = null
+    this.physics.placePiece(target)
     this.blueHelperT = 6.5
   }
 
@@ -819,7 +868,9 @@ export class RecycleEngine {
     if (carriage) carriage.position.y = this.elevator
     this.intakeAnim = Math.max(0, this.intakeAnim - dt * 3)
     this.rig.intake.rotation.x = this.intakeAnim * 0.4
-    this.rig.intake.position.z = input.intake ? 0.08 : 0
+    this.rig.intake.position.z = input.intake ? 0.1 : 0
+    const roller = this.rig.intake.getObjectByName('intake-roller')
+    if (roller) roller.rotation.x += dt * (input.intake ? 14 : 2)
     this.canArmAnim = Math.max(0, this.canArmAnim - dt * 2)
     this.rig.canArm.rotation.x = -0.3 - this.canArmAnim * 0.5
     this.burglarAnim = Math.max(0, this.burglarAnim - dt * 1.6)
@@ -827,8 +878,10 @@ export class RecycleEngine {
     this.rig.burglar.rotation.x = -this.burglarAnim * 0.8
     if (ROBOT_BY_ID[this.robotId].canWrist) this.rig.wrist.rotation.y += dt * 1.4
     for (const w of this.rig.wheels) w.rotation.x += (this.robot.vz + this.robot.vx) * dt * 2
+    for (const r of this.rig.rollers) r.rotation.y += dt * 3
     if (this.rig.robin) {
-      this.rig.robin.position.set(9.2 - this.robot.x, -this.robot.y, -HALF_L + 2.2 - this.robot.z)
+      const pose = hpChutePose('red', 1)
+      this.rig.robin.position.set(pose.x - this.robot.x, -this.robot.y, pose.z - this.robot.z)
       this.rig.robin.rotation.y = -this.robot.yaw
     }
   }
@@ -864,21 +917,26 @@ export class RecycleEngine {
     const target = new THREE.Vector3()
     const desired = new THREE.Vector3()
     if (this.screen !== 'play' || this.cameraMode === 'overhead') {
-      desired.set(16, 26, -34)
-      target.set(0, 0, -8)
+      desired.set(18, 28, -36)
+      target.set(0, 0, -6)
     } else if (this.cameraMode === 'chase') {
       desired.set(
-        this.robot.x - Math.sin(this.robot.yaw) * 8,
-        this.robot.y + 6.5,
-        this.robot.z - Math.cos(this.robot.yaw) * 8,
+        this.robot.x - Math.sin(this.robot.yaw) * 7.5,
+        this.robot.y + 8.2,
+        this.robot.z - Math.cos(this.robot.yaw) * 7.5,
       )
-      target.set(this.robot.x, this.robot.y + 1.2, this.robot.z)
+      if (desired.z < -HALF_L + 1.4) {
+        desired.z = -HALF_L + 1.4
+        desired.y = Math.max(desired.y, 9.5)
+      }
+      target.set(this.robot.x + Math.sin(this.robot.yaw) * 2.2, this.robot.y + 1.1, this.robot.z + Math.cos(this.robot.yaw) * 2.2)
     } else {
-      desired.set(0, 7.2, -HALF_L - 6.5)
-      target.set(this.robot.x * 0.3, 1.5, this.robot.z)
+      desired.set(0, 11.5, -HALF_L - 8.5)
+      target.set(this.robot.x * 0.25, 1.4, this.robot.z)
     }
     this.camera.position.lerp(desired, 1 - Math.pow(0.001, dt))
     this.camera.lookAt(target)
+    this.cameraBasis()
   }
 
   private rebuildRobot(): void {
@@ -937,11 +995,38 @@ export class RecycleEngine {
   private platformUnderRobot() {
     for (const side of [-1, 1] as const) {
       const p = platformLayout('red', side)
-      if (inRect(this.robot.x, this.robot.z, { minX: p.minX - 0.8, maxX: p.maxX + 0.8, minZ: p.minZ - 0.4, maxZ: p.maxZ + 0.4 })) {
+      if (inRect(this.robot.x, this.robot.z, { minX: p.minX - 1.1, maxX: p.maxX + 1.1, minZ: p.minZ - 1.1, maxZ: p.maxZ + 1.1 })) {
         return p
       }
     }
     return null
+  }
+
+  private actionHints(): {
+    hint: string
+    canIntake: boolean
+    canScore: boolean
+    canGrabCan: boolean
+    canLitter: boolean
+    canBurglar: boolean
+    canHp: boolean
+  } {
+    const profile = ROBOT_BY_ID[this.robotId]
+    const canIntake = Boolean(this.nearestFree(['gray', 'yellow'], profile.intakeRange)) && !this.held.some((id) => this.piece(id)?.kind === 'can')
+    const canGrabCan = Boolean(this.nearestFree(['can'], profile.canRange)) && !this.held.some((id) => this.piece(id)?.kind === 'can')
+    const canLitter = Boolean(this.held.find((id) => this.piece(id)?.kind === 'litter') || this.nearestFree(['litter'], 2.4))
+    const canBurglar = profile.burglar && this.robot.z > -STEP_HALF - 4.5 && this.pieces.some((p) => p.kind === 'can' && p.onStep && !p.held)
+    const canHp = this.nearHp() && this.hpTotes > 0
+    const canScore = this.held.length > 0
+    let hint = ''
+    if (canScore && this.platformUnderRobot()) hint = 'Score stack'
+    else if (canScore) hint = 'Drop / stack'
+    else if (canIntake) hint = 'Grab tote'
+    else if (canGrabCan) hint = 'Cap can'
+    else if (canBurglar) hint = 'Pull step can'
+    else if (canHp) hint = 'HP feed ready'
+    else if (canLitter) hint = 'Litter'
+    return { hint, canIntake, canScore, canGrabCan, canLitter, canBurglar, canHp }
   }
 
   private flash(message: string): void {
@@ -959,25 +1044,27 @@ export class RecycleEngine {
       snapshot: () => ({
         robot: { ...this.robot },
         held: [...this.held],
-        pieces: this.pieces.length,
+        pieces: this.pieces.map((p) => ({ id: p.id, kind: p.kind, x: p.x, y: p.y, z: p.z, held: p.held, onPlatform: p.onPlatform })),
         score: this.currentScore('red'),
         period: this.period,
+        camera: this.cameraMode,
+        basis: { forward: { x: this.camForward.x, z: this.camForward.z }, right: { x: this.camRight.x, z: this.camRight.z } },
+        platforms: ([-1, 1] as const).map((side) => platformLayout('red', side)),
+        hp: ([-1, 1] as const).map((side) => hpChutePose('red', side)),
       }),
       drive: (x, z, turn) => {
         this.injected.driveX = x
         this.injected.driveZ = z
         this.injected.turn = turn
+        this.injectedDrive = x !== 0 || z !== 0 || turn !== 0
       },
       press: (action) => {
         this.pulse(action)
       },
       teleport: (x, z, yaw = 0) => {
-        this.robot.x = x
-        this.robot.z = z
-        this.robot.yaw = yaw
-        this.robot.y = surfaceY(x, z, 'red')
-        this.robot.vx = 0
-        this.robot.vz = 0
+        this.physics.teleportRobot(x, z, yaw)
+        const pose = this.physics.robotPose()
+        this.robot = { ...this.robot, ...pose }
       },
       scoreCycle: () => this.runScoreCycle(),
       listRobots: () => ROBOTS.map((r) => r.id),
@@ -996,24 +1083,28 @@ export class RecycleEngine {
     if (grays.length < need) return { ok: false, score: 0, held: 0, message: 'not enough totes' }
     for (let i = 0; i < need; i++) {
       const tote = grays[i]
-      this.robot.x = tote.x
-      this.robot.z = Math.min(-STEP_HALF - ROBOT_R, tote.z - 1.5)
-      this.robot.yaw = 0
+      this.teleportNear(tote.x, tote.z)
       this.tryIntake()
     }
     const can = this.pieces.find((p) => p.kind === 'can' && !p.held && p.z < 0)
     if (can) {
-      this.robot.x = can.x
-      this.robot.z = Math.min(-STEP_HALF - ROBOT_R, can.z - 1.4)
+      this.teleportNear(can.x, can.z)
       this.tryCan()
     }
-    const pad = platformLayout('red', this.robot.x < 0 ? -1 : 1)
-    this.robot.x = (pad.minX + pad.maxX) / 2
-    this.robot.z = (pad.minZ + pad.maxZ) / 2
+    const pad = platformLayout('red', 1)
+    this.physics.teleportRobot((pad.minX + pad.maxX) / 2, (pad.minZ + pad.maxZ) / 2, Math.PI / 2)
+    const pose = this.physics.robotPose()
+    this.robot = { ...this.robot, ...pose }
     this.tryDeposit()
     const score = this.currentScore('red').total
     const ok = score > 0 && this.held.length === 0
     return { ok, score, held: this.held.length, message: ok ? 'scored' : 'score cycle failed' }
+  }
+
+  private teleportNear(x: number, z: number): void {
+    this.physics.teleportRobot(x, Math.min(-STEP_HALF - ROBOT_R, z - 1.4), 0)
+    const pose = this.physics.robotPose()
+    this.robot = { ...this.robot, ...pose }
   }
 }
 

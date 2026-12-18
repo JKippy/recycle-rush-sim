@@ -55,8 +55,8 @@ function onAlliancePlatform(piece: Piece, alliance: Alliance): boolean {
   for (const side of [-1, 1] as const) {
     const p = platformLayout(alliance, side)
     const { hx, hz } = piece.kind === 'can' ? { hx: CAN_R, hz: CAN_R } : toteHalf(piece)
-    if (fullyInRect(piece.x, piece.z, hx * 0.72, hz * 0.72, p)) return true
-    if (inRect(piece.x, piece.z, p, 0.05) && piece.y >= 0.08) return true
+    if (fullyInRect(piece.x, piece.z, hx * 0.55, hz * 0.55, p)) return true
+    if (inRect(piece.x, piece.z, p, -0.08) && piece.y >= 0.08) return true
   }
   return false
 }

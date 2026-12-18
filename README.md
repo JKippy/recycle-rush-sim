@@ -36,7 +36,7 @@ Gamepad: left stick drive, right stick turn, A intake, B can, X litter, Y burgla
 
 ## Phone controls
 
-Left stick drives, right stick turns, and the action buttons cover intake, stack, can, litter, burglar, HP feed, and camera. Portrait play works; landscape shows more of the field.
+Left stick drives from the camera view, right stick turns, and the action buttons cover intake, score/drop, can, litter, burglar, and HP feed. Camera sits by the HUD. Buttons light up when an action is in range. Portrait play works; landscape shows more of the field.
 
 ## Scoring
 
